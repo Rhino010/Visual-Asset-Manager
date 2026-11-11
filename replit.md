@@ -1,10 +1,12 @@
 # Inventory Loading Tracker
 
 ## Overview
-A single-screen, iPad/phone-friendly inventory loading tracker built as a React (Vite) web app with Tailwind CSS and shadcn components. All data persists in localStorage - no backend database needed.
+A single-screen, iPad/phone-friendly inventory loading tracker built as a React (Vite) web app with Tailwind CSS and shadcn components. Signed-in users sync inventory drafts and saved sessions to PostgreSQL; signed-out use remains local to the browser.
 
 ## Architecture
-- **Frontend-only app**: All logic runs in the browser with localStorage persistence
+- **Frontend**: React app with Clerk sign-in and local-only support while signed out
+- **Backend**: Express API routes protected by Clerk account identity
+- **Shared storage**: PostgreSQL stores account-scoped drafts and saved sessions
 - **No backend API routes**: The Express server only serves the static frontend
 - **Stack**: React + Vite + TypeScript + Tailwind CSS + shadcn/ui components
 
@@ -13,8 +15,10 @@ A single-screen, iPad/phone-friendly inventory loading tracker built as a React 
 - `client/src/App.tsx` - Root component that renders the inventory tracker
 
 ## Data Persistence
-- `inventory_current_state` - Auto-saved on every change to localStorage
-- `inventory_saved_sessions` - Array of manually saved sessions with individual load/delete
+- `inventory_current_state` - Signed-out draft; preserved when syncing an account
+- `inventory_saved_sessions` - Signed-out session list; preserved when syncing an account
+- PostgreSQL `inventory_drafts` - Signed-in current workspace state, one per account
+- PostgreSQL `inventory_sessions` - Signed-in saved sessions, scoped to account
 
 ## Data Model
 - `mtPalletRows` / `kckPalletRows` - Full pallet tracking rows (EDI, Pallet Weight, Item Qty, Total Pallets)

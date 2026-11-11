@@ -56,16 +56,15 @@ If validation fails, the session is not stored. The app lists the issues and hig
 
 ## Data and privacy
 
-The app saves data in the browser's `localStorage`:
+Sign in to save current work and named sessions to the shared PostgreSQL database. Inventory records are scoped to the signed-in account; another account cannot read or change them. Sign in with the same account on another device to access the same sessions.
 
 | Key | Contents |
 | --- | --- |
-| `inventory_current_state` | Current work, saved automatically as you make changes |
-| `inventory_saved_sessions` | Sessions explicitly stored by the user |
+| `inventory_current_state` | Signed-out current work, saved automatically |
+| `inventory_saved_sessions` | Signed-out sessions and preserved local data |
 
-Current work survives a page refresh in the same browser. Saved sessions can be loaded or individually deleted. Wiping the current workspace leaves saved sessions untouched.
+The app keeps existing browser-local data in `localStorage` for a safe transition. On first sign-in, saved browser sessions are imported into the account, and the current browser draft is used only when the account has no cloud draft yet. Signing out returns to the browser-local copy. Signed-out use remains available but is limited to that browser.
 
-Data is local to the browser and device. It is not uploaded to a database or synchronized between devices. Clearing browser storage, using another browser, or switching devices will not carry this data over. Publishing the app makes the app available at its hosted URL; it does **not** make locally stored sessions shared or cloud-backed.
 
 ## Run locally
 
@@ -93,7 +92,9 @@ The development server serves the app on port `5000` by default (or the port pro
 - Vite
 - Tailwind CSS and shadcn/ui components
 - Express server for development and production hosting
-- Browser `localStorage` for current work and saved sessions
+- Clerk authentication for account access
+- PostgreSQL for account-scoped inventory drafts and saved sessions
+- Browser `localStorage` for signed-out use and the preserved transition copy
 
 ## Project layout
 

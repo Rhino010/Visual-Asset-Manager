@@ -1,4 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { Link } from "wouter";
+import { useClerk, useUser } from "@clerk/react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +21,8 @@ import {
   FolderOpen,
   ChevronDown,
   ChevronUp,
+  Cloud,
+  CloudOff,
 } from "lucide-react";
 
 const CURRENT_STATE_KEY = "inventory_current_state";
@@ -129,8 +133,24 @@ function loadSavedSessions(): SavedSession[] {
   return [];
 }
 
-function saveSessions(sessions: SavedSession[]) {
+function saveLocalSessions(sessions: SavedSession[]) {
   localStorage.setItem(SAVED_SESSIONS_KEY, JSON.stringify(sessions));
+}
+
+async function inventoryRequest<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...options,
+    credentials: "include",
+    headers: options?.body
+      ? { "Content-Type": "application/json", ...options.headers }
+      : options?.headers,
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
 }
 
 function parseIntSafe(val: string): number {
@@ -339,16 +359,137 @@ export default function InventoryTracker() {
   const [errors, setErrors] = useState<ValidationError[]>([]);
   const [sessions, setSessions] = useState<SavedSession[]>(loadSavedSessions);
   const [showSessions, setShowSessions] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"loading" | "synced" | "local" | "error">("loading");
+  const [localSessionsToImport, setLocalSessionsToImport] = useState<SavedSession[]>([]);
   const { toast } = useToast();
-  const isFirstRender = useRef(true);
+  const { isLoaded, user } = useUser();
+  const { signOut } = useClerk();
+  const syncReady = useRef(false);
+  const previousUserId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
+    if (!isLoaded) return;
+    if (!user) {
+      syncReady.current = false;
+      setSyncStatus("local");
+      if (previousUserId.current) {
+        setState(loadCurrentState());
+        setSessions(loadSavedSessions());
+      }
+      previousUserId.current = null;
       return;
     }
+
+    const userId = user.id;
+    previousUserId.current = userId;
+    syncReady.current = false;
+    setSyncStatus("loading");
+
+    let cancelled = false;
+    const syncAccount = async () => {
+      const localState = loadCurrentState();
+      const localSessions = loadSavedSessions();
+
+      try {
+        const remote = await inventoryRequest<{ sessions: SavedSession[]; currentState: AppState | null }>("/api/inventory");
+        if (cancelled) return;
+
+        const importedIdsKey = `inventory_imported_session_ids_${userId}`;
+        let importedIds: string[] = [];
+        try {
+          const storedIds = localStorage.getItem(importedIdsKey);
+          if (storedIds) importedIds = JSON.parse(storedIds);
+        } catch {
+          importedIds = [];
+        }
+        const alreadyImported = new Set(importedIds);
+        const pendingLocalSessions = localSessions.filter((session) => !alreadyImported.has(session.sessionId));
+
+        for (const localSession of pendingLocalSessions) {
+          await inventoryRequest<{ session: SavedSession }>("/api/inventory/sessions", {
+            method: "POST",
+            body: JSON.stringify({ session: localSession }),
+          });
+          importedIds.push(localSession.sessionId);
+          alreadyImported.add(localSession.sessionId);
+          localStorage.setItem(importedIdsKey, JSON.stringify(importedIds));
+        }
+
+        if (!remote.currentState) {
+          await inventoryRequest<void>("/api/inventory/current-state", {
+            method: "PUT",
+            body: JSON.stringify({ state: localState }),
+          });
+          if (!cancelled) setState(localState);
+        } else if (!cancelled) {
+          setState(migrateState(remote.currentState));
+        }
+
+        const refreshed = pendingLocalSessions.length
+          ? await inventoryRequest<{ sessions: SavedSession[]; currentState: AppState | null }>("/api/inventory")
+          : remote;
+        if (cancelled) return;
+        setSessions(refreshed.sessions.map((session) => ({
+          ...migrateState(session),
+          sessionId: session.sessionId,
+          savedAt: session.savedAt,
+        })));
+        setLocalSessionsToImport(localSessions.filter((session) => alreadyImported.has(session.sessionId)));
+        syncReady.current = true;
+        setSyncStatus("synced");
+      } catch (error) {
+        if (cancelled) return;
+        syncReady.current = false;
+        setSyncStatus("error");
+        toast({
+          title: "Cloud sync unavailable",
+          description: "Your browser copy is still safe. Check your connection and reload to retry.",
+          variant: "destructive",
+        });
+      }
+    };
+
+    void syncAccount();
+    return () => {
+      cancelled = true;
+      syncReady.current = false;
+    };
+  }, [isLoaded, user?.id, toast]);
+
+  useEffect(() => {
+    if (!isLoaded || user) return;
     localStorage.setItem(CURRENT_STATE_KEY, JSON.stringify(state));
-  }, [state]);
+  }, [isLoaded, state, user]);
+
+  useEffect(() => {
+    if (!user || !syncReady.current) return;
+    const timeout = window.setTimeout(() => {
+      void inventoryRequest<void>("/api/inventory/current-state", {
+        method: "PUT",
+        body: JSON.stringify({ state }),
+      }).then(() => {
+        setSyncStatus("synced");
+      }).catch(() => {
+        setSyncStatus("error");
+      });
+    }, 500);
+    return () => window.clearTimeout(timeout);
+  }, [state, user?.id]);
+
+  useEffect(() => {
+    if (!user) return;
+    const refreshSessions = async () => {
+      try {
+        const remote = await inventoryRequest<{ sessions: SavedSession[]; currentState: AppState | null }>("/api/inventory");
+        setSessions(remote.sessions);
+        setSyncStatus("synced");
+      } catch {
+        setSyncStatus("error");
+      }
+    };
+    window.addEventListener("focus", refreshSessions);
+    return () => window.removeEventListener("focus", refreshSessions);
+  }, [user?.id]);
 
   const update = useCallback((fn: (prev: AppState) => AppState) => {
     setState((prev) => fn(prev));
@@ -430,7 +571,7 @@ export default function InventoryTracker() {
     return errs;
   };
 
-  const handleStore = () => {
+  const handleStore = async () => {
     const validationErrors = validate();
     if (validationErrors.length > 0) {
       setErrors(validationErrors);
@@ -446,10 +587,29 @@ export default function InventoryTracker() {
       sessionId: makeId(),
       savedAt: new Date().toISOString(),
     };
+    if (user) {
+      try {
+        const result = await inventoryRequest<{ session: SavedSession }>("/api/inventory/sessions", {
+          method: "POST",
+          body: JSON.stringify({ session }),
+        });
+        setSessions((current) => [result.session, ...current.filter((item) => item.sessionId !== result.session.sessionId)]);
+        setSyncStatus("synced");
+        toast({ title: "Session Saved", description: `"${session.sessionName}" saved to your account.` });
+      } catch {
+        setSyncStatus("error");
+        toast({
+          title: "Could not sync session",
+          description: "Your current work remains in this browser. Try saving again when connected.",
+          variant: "destructive",
+        });
+      }
+      return;
+    }
     const updated = [session, ...sessions];
     setSessions(updated);
-    saveSessions(updated);
-    toast({ title: "Session Saved", description: `"${session.sessionName}" saved successfully.` });
+    saveLocalSessions(updated);
+    toast({ title: "Session Saved", description: `"${session.sessionName}" saved in this browser.` });
   };
 
   const handleLoadSession = (session: SavedSession) => {
@@ -460,17 +620,31 @@ export default function InventoryTracker() {
     toast({ title: "Session Loaded", description: `"${session.sessionName}" loaded.` });
   };
 
-  const handleDeleteSession = (sessionId: string) => {
+  const handleDeleteSession = async (sessionId: string) => {
+    if (user) {
+      try {
+        await inventoryRequest<void>(`/api/inventory/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+        setSessions((current) => current.filter((session) => session.sessionId !== sessionId));
+        toast({ title: "Session Deleted", description: "The saved session has been removed from your account." });
+      } catch {
+        toast({
+          title: "Could not delete session",
+          description: "The session is still saved. Try again when connected.",
+          variant: "destructive",
+        });
+      }
+      return;
+    }
     const updated = sessions.filter((s) => s.sessionId !== sessionId);
     setSessions(updated);
-    saveSessions(updated);
-    toast({ title: "Session Deleted", description: "The saved session has been removed." });
+    saveLocalSessions(updated);
+    toast({ title: "Session Deleted", description: "The saved session has been removed from this browser." });
   };
 
   const handleWipe = () => {
     setState(defaultState());
     setErrors([]);
-    localStorage.removeItem(CURRENT_STATE_KEY);
+    if (!user) localStorage.removeItem(CURRENT_STATE_KEY);
     toast({ title: "Cleared", description: "Current data wiped. Saved sessions are still available." });
   };
 
@@ -487,6 +661,16 @@ export default function InventoryTracker() {
             <div className="flex items-center gap-2 mr-auto">
               <Package className="w-5 h-5 text-primary" />
               <span className="font-semibold text-base">Inventory Tracker</span>
+                {user ? (
+                  <span className={`inline-flex items-center gap-1 text-xs ${syncStatus === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+                    {syncStatus === "error" ? <CloudOff className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}
+                    {syncStatus === "loading" ? "Connecting..." : syncStatus === "error" ? "Offline · browser copy safe" : "Synced to account"}
+                  </span>
+                ) : isLoaded ? (
+                  <Link href="/sign-in" className="text-xs text-primary underline underline-offset-4">
+                    Sign in to sync
+                  </Link>
+                ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <Input
@@ -516,6 +700,11 @@ export default function InventoryTracker() {
                   )}
                   {showSessions ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                 </Button>
+                {user && (
+                  <Button size="sm" variant="ghost" onClick={() => void signOut()}>
+                    Sign out
+                  </Button>
+                )}
                 <Button data-testid="button-wipe" onClick={handleWipe} variant="ghost" size="sm">
                   <FilePlus2 className="w-4 h-4" />
                   <span className="hidden xs:inline">New / Wipe</span>
@@ -584,6 +773,13 @@ export default function InventoryTracker() {
                   })}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+        {user && localSessionsToImport.length > 0 && (
+          <div className="border-t bg-muted/30">
+            <div className="max-w-7xl mx-auto px-3 py-2 text-xs text-muted-foreground">
+              Imported {localSessionsToImport.length} saved browser session{localSessionsToImport.length === 1 ? "" : "s"} to this account. Your original browser copy is still available if you sign out.
             </div>
           </div>
         )}
