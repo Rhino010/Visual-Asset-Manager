@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { inventoryStateSchema, savedInventorySessionSchema } from "@shared/schema";
 import {
   Plus,
   Minus,
@@ -23,10 +24,23 @@ import {
   ChevronUp,
   Cloud,
   CloudOff,
+  Download,
+  Upload,
 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 const CURRENT_STATE_KEY = "inventory_current_state";
 const SAVED_SESSIONS_KEY = "inventory_saved_sessions";
+const BACKUP_FORMAT = "inventory-tracker-backup";
+const BACKUP_VERSION = 1;
+const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
 
 let idCounter = 0;
 function makeId(): string {
@@ -66,6 +80,16 @@ interface SavedSession extends AppState {
   sessionId: string;
   savedAt: string;
 }
+
+interface InventoryBackup {
+  format: typeof BACKUP_FORMAT;
+  version: typeof BACKUP_VERSION;
+  exportedAt: string;
+  currentState: AppState;
+  sessions: SavedSession[];
+}
+
+type ImportMode = "replace" | "merge";
 
 interface ValidationError {
   rowId: string;
@@ -135,6 +159,46 @@ function loadSavedSessions(): SavedSession[] {
 
 function saveLocalSessions(sessions: SavedSession[]) {
   localStorage.setItem(SAVED_SESSIONS_KEY, JSON.stringify(sessions));
+}
+
+function parseInventoryBackup(value: unknown): InventoryBackup {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("This file is not a valid inventory backup.");
+  }
+  const backup = value as Record<string, unknown>;
+  if (backup.format !== BACKUP_FORMAT || backup.version !== BACKUP_VERSION) {
+    throw new Error("This backup file is not supported. Choose an inventory tracker backup.");
+  }
+  if (typeof backup.exportedAt !== "string" || Number.isNaN(Date.parse(backup.exportedAt))) {
+    throw new Error("The backup date is missing or invalid.");
+  }
+  const currentStateResult = inventoryStateSchema.safeParse(backup.currentState);
+  if (!currentStateResult.success) {
+    throw new Error("The backup workspace is incomplete or damaged.");
+  }
+  if (!Array.isArray(backup.sessions)) {
+    throw new Error("The backup saved sessions are missing or invalid.");
+  }
+  const sessions: SavedSession[] = [];
+  const sessionIds = new Set<string>();
+  for (const item of backup.sessions) {
+    const sessionResult = savedInventorySessionSchema.safeParse(item);
+    if (!sessionResult.success) {
+      throw new Error("One or more saved sessions in this backup are incomplete or damaged.");
+    }
+    if (sessionIds.has(sessionResult.data.sessionId)) {
+      throw new Error("The backup contains duplicate session IDs and cannot be restored safely.");
+    }
+    sessionIds.add(sessionResult.data.sessionId);
+    sessions.push(sessionResult.data);
+  }
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: backup.exportedAt,
+    currentState: currentStateResult.data,
+    sessions,
+  };
 }
 
 async function inventoryRequest<T>(url: string, options?: RequestInit): Promise<T> {
@@ -361,6 +425,11 @@ export default function InventoryTracker() {
   const [showSessions, setShowSessions] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"loading" | "synced" | "local" | "error">("loading");
   const [localSessionsToImport, setLocalSessionsToImport] = useState<SavedSession[]>([]);
+  const [pendingBackup, setPendingBackup] = useState<InventoryBackup | null>(null);
+  const [backupFileName, setBackupFileName] = useState("");
+  const [importMode, setImportMode] = useState<ImportMode>("replace");
+  const [isImporting, setIsImporting] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
   const { isLoaded, user } = useUser();
   const { signOut } = useClerk();
@@ -648,6 +717,144 @@ export default function InventoryTracker() {
     toast({ title: "Cleared", description: "Current data wiped. Saved sessions are still available." });
   };
 
+  const handleExportBackup = () => {
+    const backup: InventoryBackup = {
+      format: BACKUP_FORMAT,
+      version: BACKUP_VERSION,
+      exportedAt: new Date().toISOString(),
+      currentState: state,
+      sessions,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+    if (blob.size > MAX_BACKUP_BYTES) {
+      toast({
+        title: "Backup is too large",
+        description: "This backup exceeds the 20 MB limit and was not downloaded.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `inventory-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast({
+      title: "Backup downloaded",
+      description: `Included the current workspace and ${sessions.length} saved session${sessions.length === 1 ? "" : "s"}.`,
+    });
+  };
+
+  const handleSelectBackup = async (file?: File) => {
+    if (!file) return;
+    setPendingBackup(null);
+    setBackupFileName(file.name);
+    try {
+      if (file.size > MAX_BACKUP_BYTES) {
+        throw new Error("This file is too large. Inventory backups must be 20 MB or smaller.");
+      }
+      let contents: unknown;
+      try {
+        contents = JSON.parse(await file.text());
+      } catch {
+        throw new Error("This file is not valid JSON. Choose an inventory tracker backup.");
+      }
+      const parsed = parseInventoryBackup(contents);
+      setPendingBackup(parsed);
+      setImportMode("replace");
+    } catch (error) {
+      toast({
+        title: "Backup could not be opened",
+        description: `${error instanceof Error ? error.message : "Choose a valid inventory backup file."} No data was changed.`,
+        variant: "destructive",
+      });
+    } finally {
+      if (importFileRef.current) importFileRef.current.value = "";
+    }
+  };
+
+  const handleImportBackup = async () => {
+    if (!pendingBackup || isImporting) return;
+    const restoredWorkspaceSession = importMode === "merge"
+      ? {
+          ...pendingBackup.currentState,
+          sessionId: `import-${makeId()}`,
+          savedAt: new Date().toISOString(),
+          sessionName: pendingBackup.currentState.sessionName.trim() || "Restored workspace",
+        }
+      : null;
+    const importedSessions = importMode === "replace"
+      ? pendingBackup.sessions
+      : [
+          ...pendingBackup.sessions.map((session) => ({
+            ...session,
+            sessionId: `import-${makeId()}`,
+          })),
+          restoredWorkspaceSession!,
+        ];
+
+    setIsImporting(true);
+    try {
+      if (user) {
+        await inventoryRequest<void>("/api/inventory/backup", {
+          method: "PUT",
+          body: JSON.stringify({
+            mode: importMode,
+            currentState: pendingBackup.currentState,
+            sessions: importMode === "replace" ? importedSessions : importedSessions.slice(0, -1),
+            ...(restoredWorkspaceSession && {
+              workspaceSessionId: restoredWorkspaceSession.sessionId,
+              workspaceSavedAt: restoredWorkspaceSession.savedAt,
+            }),
+          }),
+        });
+        if (importMode === "replace") setState(pendingBackup.currentState);
+        setSessions(importMode === "replace" ? importedSessions : [...importedSessions, ...sessions]);
+        setSyncStatus("synced");
+      } else {
+        const nextState = importMode === "replace" ? pendingBackup.currentState : state;
+        const nextSessions = importMode === "replace" ? importedSessions : [...importedSessions, ...sessions];
+        const oldCurrentState = localStorage.getItem(CURRENT_STATE_KEY);
+        const oldSavedSessions = localStorage.getItem(SAVED_SESSIONS_KEY);
+        try {
+          localStorage.setItem(CURRENT_STATE_KEY, JSON.stringify(nextState));
+          saveLocalSessions(nextSessions);
+        } catch (error) {
+          if (oldCurrentState === null) localStorage.removeItem(CURRENT_STATE_KEY);
+          else localStorage.setItem(CURRENT_STATE_KEY, oldCurrentState);
+          if (oldSavedSessions === null) localStorage.removeItem(SAVED_SESSIONS_KEY);
+          else localStorage.setItem(SAVED_SESSIONS_KEY, oldSavedSessions);
+          throw error;
+        }
+        setState(nextState);
+        setSessions(nextSessions);
+      }
+
+      setErrors([]);
+      setPendingBackup(null);
+      toast({
+        title: importMode === "replace" ? "Backup restored" : "Backup added",
+        description: importMode === "replace"
+          ? `Restored the workspace and ${importedSessions.length} saved session${importedSessions.length === 1 ? "" : "s"}.`
+          : `Added the backup workspace and ${pendingBackup.sessions.length} saved session${pendingBackup.sessions.length === 1 ? "" : "s"} to your saved sessions.`,
+      });
+    } catch (error) {
+      setSyncStatus(user ? "error" : syncStatus);
+      toast({
+        title: "Backup was not imported",
+        description: error instanceof Error && !user
+          ? "There was not enough browser storage to save the backup. Your existing data was kept."
+          : "The backup could not be saved. Your existing data was kept.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   const rowHasError = (id: string) => errors.some((e) => e.rowId === id);
 
   const overallPallets = sectionPalletTotal(state.mtPalletRows) + sectionPalletTotal(state.kckPalletRows);
@@ -681,6 +888,36 @@ export default function InventoryTracker() {
                 className={`w-full sm:w-48 ${rowHasError("session") ? "border-destructive ring-1 ring-destructive" : ""}`}
               />
               <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  data-testid="input-import-backup"
+                  onChange={(event) => void handleSelectBackup(event.target.files?.[0])}
+                />
+                <Button
+                  data-testid="button-export-backup"
+                  aria-label="Export inventory backup"
+                  onClick={handleExportBackup}
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(user && syncStatus !== "synced")}
+                >
+                  <Download className="w-4 h-4" />
+                  <span className="hidden sm:inline">Export</span>
+                </Button>
+                <Button
+                  data-testid="button-import-backup"
+                  aria-label="Import inventory backup"
+                  onClick={() => importFileRef.current?.click()}
+                  variant="outline"
+                  size="sm"
+                  disabled={isImporting || Boolean(user && syncStatus !== "synced")}
+                >
+                  <Upload className="w-4 h-4" />
+                  <span className="hidden sm:inline">Import</span>
+                </Button>
                 <Button data-testid="button-store-session" onClick={handleStore} size="sm">
                   <Save className="w-4 h-4" />
                   <span className="hidden xs:inline">Store</span>
@@ -784,6 +1021,83 @@ export default function InventoryTracker() {
           </div>
         )}
       </div>
+
+      <Dialog open={Boolean(pendingBackup)} onOpenChange={(open) => !open && !isImporting && setPendingBackup(null)}>
+        <DialogContent data-testid="dialog-review-backup">
+          <DialogHeader>
+            <DialogTitle>Review inventory backup</DialogTitle>
+            <DialogDescription>
+              {backupFileName} contains the current workspace and {pendingBackup?.sessions.length ?? 0} saved session{pendingBackup?.sessions.length === 1 ? "" : "s"}.
+              Choose how to apply it. Nothing changes until you confirm.
+            </DialogDescription>
+          </DialogHeader>
+          {pendingBackup && (
+            <div className="space-y-2 rounded-md bg-muted/40 p-3 text-sm">
+              <div>
+                <span className="font-medium">Workspace:</span>{" "}
+                {pendingBackup.currentState.sessionName.trim() || "Unnamed workspace"}
+              </div>
+              <div className="font-medium">Saved sessions</div>
+              {pendingBackup.sessions.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No saved sessions in this backup.</p>
+              ) : (
+                <ul className="list-inside list-disc space-y-1 text-xs text-muted-foreground">
+                  {pendingBackup.sessions.slice(0, 5).map((session) => (
+                    <li key={session.sessionId}>{session.sessionName || "Unnamed session"}</li>
+                  ))}
+                  {pendingBackup.sessions.length > 5 && (
+                    <li>and {pendingBackup.sessions.length - 5} more</li>
+                  )}
+                </ul>
+              )}
+            </div>
+          )}
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-medium">Import option</legend>
+            <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3">
+              <input
+                type="radio"
+                name="backup-import-mode"
+                value="replace"
+                checked={importMode === "replace"}
+                onChange={() => setImportMode("replace")}
+                className="mt-1"
+              />
+              <span>
+                <span className="block text-sm font-medium">Replace current data</span>
+                <span className="block text-xs text-muted-foreground">Replace the current workspace and all saved sessions.</span>
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3">
+              <input
+                type="radio"
+                name="backup-import-mode"
+                value="merge"
+                checked={importMode === "merge"}
+                onChange={() => setImportMode("merge")}
+                className="mt-1"
+              />
+              <span>
+                <span className="block text-sm font-medium">Add to saved sessions</span>
+                <span className="block text-xs text-muted-foreground">Keep your current workspace and save the backup workspace and sessions alongside it.</span>
+              </span>
+            </label>
+          </fieldset>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingBackup(null)} disabled={isImporting}>
+              Cancel
+            </Button>
+            <Button
+              data-testid="button-confirm-import"
+              variant={importMode === "replace" ? "destructive" : "default"}
+              onClick={() => void handleImportBackup()}
+              disabled={isImporting}
+            >
+              {isImporting ? "Importing..." : importMode === "replace" ? "Replace data" : "Add sessions"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <div className="max-w-7xl mx-auto px-3 py-4 space-y-4">
         <Card>

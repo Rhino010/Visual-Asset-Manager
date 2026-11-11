@@ -12,6 +12,13 @@ export interface IStorage {
   deleteInventorySession(userId: string, sessionId: string): Promise<boolean>;
   getInventoryDraft(userId: string): Promise<InventoryState | undefined>;
   saveInventoryDraft(userId: string, state: InventoryState): Promise<void>;
+  importInventoryBackup(
+    userId: string,
+    mode: "replace" | "merge",
+    state: InventoryState,
+    sessions: SavedInventorySession[],
+    workspaceSession?: { sessionId: string; savedAt: string },
+  ): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -95,6 +102,56 @@ export class DatabaseStorage implements IStorage {
        SET state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`,
       [userId, JSON.stringify(state)],
     );
+  }
+
+  async importInventoryBackup(
+    userId: string,
+    mode: "replace" | "merge",
+    state: InventoryState,
+    sessions: SavedInventorySession[],
+    workspaceSession?: { sessionId: string; savedAt: string },
+  ): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (mode === "replace") {
+        await client.query("DELETE FROM inventory_sessions WHERE user_id = $1", [userId]);
+        await client.query(
+          `INSERT INTO inventory_drafts (user_id, state, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (user_id) DO UPDATE
+           SET state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`,
+          [userId, JSON.stringify(state)],
+        );
+      }
+      const sessionsToSave = mode === "merge" && workspaceSession
+        ? [
+            ...sessions,
+            {
+              ...state,
+              sessionId: workspaceSession.sessionId,
+              savedAt: workspaceSession.savedAt,
+              sessionName: state.sessionName.trim() || "Restored workspace",
+            },
+          ]
+        : sessions;
+      for (const session of sessionsToSave) {
+        const { sessionId, savedAt, sessionName, ...data } = session;
+        await client.query(
+          `INSERT INTO inventory_sessions (user_id, session_id, session_name, data, saved_at)
+           VALUES ($1, $2, $3, $4::jsonb, $5)
+           ON CONFLICT (user_id, session_id) DO UPDATE
+           SET session_name = EXCLUDED.session_name, data = EXCLUDED.data, saved_at = EXCLUDED.saved_at`,
+          [userId, sessionId, sessionName, JSON.stringify(data), savedAt],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }
 

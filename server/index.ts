@@ -15,6 +15,16 @@ const httpServer = createServer(app);
 
 app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
 
+app.use(
+  "/api/inventory/backup",
+  express.json({
+    limit: "22mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
+
 declare module "http" {
   interface IncomingMessage {
     rawBody: unknown;
