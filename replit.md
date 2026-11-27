@@ -14,7 +14,7 @@ A responsive React and Express inventory tracker. Saved sessions are stored in t
 ## Data and access
 - Any visitor with access to the app can view, create, update, import, and delete shared sessions.
 - The current in-progress workspace remains in `inventory_current_state` in that browser only.
-- Existing `inventory_saved_sessions` browser data is imported into PostgreSQL on first load, then the old local key is removed after successful import.
+- Existing `inventory_saved_sessions` browser data is imported into PostgreSQL on first load, but the browser copy must always be preserved. Never delete this key or call `localStorage.clear()`, including after migration or backup import.
 - A backup import in **Replace** mode replaces the shared session list for everyone. **Merge** adds sessions to the shared list.
 
 ## API

@@ -62,7 +62,7 @@ Named sessions are saved in the shared PostgreSQL database. No login or account 
 | --- | --- |
 | `inventory_current_state` | This browser's in-progress work, saved automatically |
 
-Working drafts are not synchronized. Loading a shared session copies it into this browser's workspace; editing or wiping the workspace does not change saved sessions. Existing sessions in the old `inventory_saved_sessions` browser key are imported once, and that key is removed only after a successful import.
+Working drafts are not synchronized. Loading a shared session copies it into this browser's workspace; editing or wiping the workspace does not change saved sessions. Existing sessions in the old `inventory_saved_sessions` browser key are imported without deleting the browser copy. Migration and backup import preserve that key.
 
 Export includes this browser's workspace and the shared session list. Importing with **Replace current data** replaces this browser's workspace and **all shared sessions for everyone**. Merge preserves the workspace and adds sessions to the shared list.
 

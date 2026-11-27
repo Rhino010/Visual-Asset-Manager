@@ -473,7 +473,6 @@ export default function InventoryTracker() {
 
     const localSessions = loadSavedSessions();
     if (localSessions.length === 0) {
-      localStorage.removeItem(SAVED_SESSIONS_KEY);
       return;
     }
 
@@ -485,7 +484,6 @@ export default function InventoryTracker() {
           await createSessionMutation.mutateAsync(session);
           existingIds.add(session.sessionId);
         }
-        localStorage.removeItem(SAVED_SESSIONS_KEY);
         await queryClient.invalidateQueries({ queryKey: ["sessions"] });
         toast({
           title: "Saved sessions shared",
@@ -758,7 +756,6 @@ export default function InventoryTracker() {
 
       setErrors([]);
       setPendingBackup(null);
-      localStorage.removeItem(SAVED_SESSIONS_KEY);
       toast({
         title: importMode === "replace" ? "Backup restored" : "Backup added",
         description: importMode === "replace"
