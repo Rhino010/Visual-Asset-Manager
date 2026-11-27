@@ -1,21 +1,5 @@
-import { sql } from "drizzle-orm";
-import { jsonb, pgTable, primaryKey, text, timestamp, varchar } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
+import { jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { z } from "zod";
-
-export const users = pgTable("users", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
-});
-
-export const insertUserSchema = createInsertSchema(users).pick({
-  username: true,
-  password: true,
-});
-
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
 
 const palletRowSchema = z.object({
   id: z.string().min(1).max(120),
@@ -54,20 +38,12 @@ export const savedInventorySessionSchema = inventoryStateSchema.extend({
 export type InventoryState = z.infer<typeof inventoryStateSchema>;
 export type SavedInventorySession = z.infer<typeof savedInventorySessionSchema>;
 
-export const inventorySessions = pgTable(
-  "inventory_sessions",
-  {
-    userId: varchar("user_id", { length: 255 }).notNull(),
-    sessionId: varchar("session_id", { length: 120 }).notNull(),
-    sessionName: text("session_name").notNull(),
-    data: jsonb("data").$type<InventoryState>().notNull(),
-    savedAt: timestamp("saved_at", { withTimezone: true }).notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.userId, table.sessionId] })],
-);
-
-export const inventoryDrafts = pgTable("inventory_drafts", {
-  userId: varchar("user_id", { length: 255 }).primaryKey(),
-  state: jsonb("state").$type<InventoryState>().notNull(),
+export const sessions = pgTable("sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  data: jsonb("data").$type<SavedInventorySession>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export type SessionRecord = typeof sessions.$inferSelect;

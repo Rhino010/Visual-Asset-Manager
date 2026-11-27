@@ -1,45 +1,49 @@
 # Inventory Loading Tracker
 
 ## Overview
-A single-screen, iPad/phone-friendly inventory loading tracker built as a React (Vite) web app with Tailwind CSS and shadcn components. Signed-in users sync inventory drafts and saved sessions to PostgreSQL; signed-out use remains local to the browser.
+A responsive React and Express inventory tracker. Saved sessions are stored in the shared Replit PostgreSQL database and visible to every visitor. No sign-in, user accounts, or authentication are used.
 
 ## Architecture
-- **Frontend**: React app with Clerk sign-in and local-only support while signed out
-- **Backend**: Express API routes protected by Clerk account identity
-- **Shared storage**: PostgreSQL stores account-scoped drafts and saved sessions
-- **No backend API routes**: The Express server only serves the static frontend
-- **Stack**: React + Vite + TypeScript + Tailwind CSS + shadcn/ui components
+- **Frontend:** React + Vite + TypeScript + Tailwind CSS + shadcn/ui
+- **Backend:** Express JSON API
+- **Database:** Replit PostgreSQL accessed through Drizzle ORM
+- **Shared saved sessions:** PostgreSQL `sessions` table
+- **Working draft:** Browser `localStorage`, kept separately on each device
+- **Database setup:** `npm run db:push` applies the development schema; publishing applies the production schema through Replit's publish flow
 
-## Key Files
-- `client/src/pages/inventory-tracker.tsx` - The entire single-page application
-- `client/src/App.tsx` - Root component that renders the inventory tracker
+## Data and access
+- Any visitor with access to the app can view, create, update, import, and delete shared sessions.
+- The current in-progress workspace remains in `inventory_current_state` in that browser only.
+- Existing `inventory_saved_sessions` browser data is imported into PostgreSQL on first load, then the old local key is removed after successful import.
+- A backup import in **Replace** mode replaces the shared session list for everyone. **Merge** adds sessions to the shared list.
 
-## Data Persistence
-- `inventory_current_state` - Signed-out draft; preserved when syncing an account
-- `inventory_saved_sessions` - Signed-out session list; preserved when syncing an account
-- PostgreSQL `inventory_drafts` - Signed-in current workspace state, one per account
-- PostgreSQL `inventory_sessions` - Signed-in saved sessions, scoped to account
+## API
+- `GET /api/sessions` — list shared sessions
+- `POST /api/sessions` — create a shared session
+- `PUT /api/sessions/:id` — update a shared session
+- `DELETE /api/sessions/:id` — delete a shared session
+- `PUT /api/inventory/backup` — validate and atomically merge or replace shared sessions from a backup
 
-## Data Model
-- `mtPalletRows` / `kckPalletRows` - Full pallet tracking rows (EDI, Pallet Weight, Item Qty, Total Pallets)
-- `mtRows` / `kckRows` / `miscRows` - Mini rows (EDI + Item Qty only)
-- `noteRows` - Simple text notes
-- Migration function handles old `palletRows` format from earlier versions
+Request bodies are validated with Zod. The client fetches the session list with React Query and refreshes it every 10 seconds.
 
-## Features
-1. **Top toolbar** - Session name input, Store/Sessions/Wipe buttons
-2. **Multiple saved sessions** - Store unlimited sessions, expand Sessions panel to Load or Delete individually
-3. **Pallet Tracking card** - Contains two sub-sections sharing the same table component:
-   - **Loaded for MT** - Full pallet table with EDI, Pallet Weight, Item Qty, Total Pallets (+/-), Total Weight
-   - **Loaded for KCK** - Same full pallet table
-   - Each sub-section has +Add Row at top AND bottom, plus per-section subtotals
-   - Overall combined totals shown at bottom of the card
-4. **Send to MT / Send to KCK / Misc panels** - Three side-by-side mini-tables with EDI + Item Qty
-5. **Notes section** - Simple note rows
-6. **Validation** on Store Session: required fields, negative number prevention, accidental wrong-field checks
-7. **Per-row delete** everywhere with trash buttons
+## Data model
+- `sessions.id` — generated UUID
+- `sessions.name` — session name
+- `sessions.data` — saved session JSON, including pallet rows, mini-table rows, and notes
+- `sessions.created_at` / `sessions.updated_at` — timestamps
 
-## Recent Changes
-- 2026-02-13: Restructured Pallet Tracking into "Loaded for MT" / "Loaded for KCK" sub-sections with shared component, per-section + overall totals, +Add Row top/bottom. Renamed mini-panels to "Send to MT" / "Send to KCK". Added data migration for old format.
-- 2026-02-13: Added multiple saved sessions with individual Load/Delete
-- 2026-02-07: Initial implementation of the complete inventory tracker
+## Key files
+- `client/src/pages/inventory-tracker.tsx` — tracker UI, local working draft, session queries, and backup flow
+- `client/src/lib/queryClient.ts` — React Query client
+- `server/routes.ts` — session and backup API endpoints
+- `server/storage.ts` — Drizzle/PostgreSQL session storage
+- `server/db.ts` — PostgreSQL connection and Drizzle setup
+- `shared/schema.ts` — database table and Zod validation schemas
+- `script/build.ts` — production build
+- `scripts/post-merge.sh` — dependency install, development schema push, and build after task merges
+
+## Existing tracker behavior
+- **Loaded for MT / Loaded for KCK:** Full pallet tables with per-section totals and combined totals
+- **Send to MT / Send to KCK / Misc:** EDI and item quantity tables
+- **Notes:** Editable note rows in the current browser workspace
+- **Validation:** Session name, active-row EDI, non-negative whole-number weights and quantities, and wrong-field warnings are checked before storing

@@ -1,98 +1,82 @@
 import type { Express } from "express";
-import type { NextFunction, Request, Response } from "express";
-import { createServer, type Server } from "http";
-import { getAuth } from "@clerk/express";
-import { inventoryStateSchema, savedInventorySessionSchema } from "@shared/schema";
+import type { Server } from "http";
+import { savedInventorySessionSchema, inventoryStateSchema } from "@shared/schema";
 import { z } from "zod";
 import { storage } from "./storage";
 
-interface AuthenticatedRequest extends Request {
-  userId: string;
-}
+const sessionRequestSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  data: savedInventorySessionSchema,
+});
 
-function requireUser(req: Request, res: Response, next: NextFunction) {
-  const userId = getAuth(req).userId;
-  if (!userId) {
-    return res.status(401).json({ message: "Sign in to sync inventory data." });
+const backupImportSchema = z.object({
+  mode: z.enum(["replace", "merge"]),
+  currentState: inventoryStateSchema,
+  sessions: z.array(savedInventorySessionSchema).max(5000),
+}).superRefine((backup, context) => {
+  const ids = backup.sessions.map((session) => session.sessionId);
+  if (new Set(ids).size !== ids.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "The backup contains duplicate saved session IDs.",
+    });
   }
-  (req as AuthenticatedRequest).userId = userId;
-  next();
-}
+});
 
 export async function registerRoutes(
   httpServer: Server,
-  app: Express
+  app: Express,
 ): Promise<Server> {
-  const inventoryBackupImportSchema = z.object({
-    mode: z.enum(["replace", "merge"]),
-    currentState: inventoryStateSchema,
-    sessions: z.array(savedInventorySessionSchema),
-    workspaceSessionId: z.string().min(1).max(120).optional(),
-    workspaceSavedAt: z.string().datetime().optional(),
-  }).superRefine((backup, context) => {
-    if (backup.mode === "merge" && (!backup.workspaceSessionId || !backup.workspaceSavedAt)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "The restored workspace session details are required when adding a backup.",
-      });
-    }
-    const ids = backup.sessions.map((session) => session.sessionId);
-    if (new Set(ids).size !== ids.length) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "The backup contains duplicate saved session IDs.",
-      });
-    }
-  });
-
-  app.get("/api/inventory", requireUser, async (req, res, next) => {
+  app.get("/api/sessions", async (_req, res, next) => {
     try {
-      const userId = (req as AuthenticatedRequest).userId;
-      const [sessions, currentState] = await Promise.all([
-        storage.getInventorySessions(userId),
-        storage.getInventoryDraft(userId),
-      ]);
-      res.json({ sessions, currentState: currentState ?? null });
+      res.json(await storage.getSessions());
     } catch (error) {
       next(error);
     }
   });
 
-  app.put("/api/inventory/current-state", requireUser, async (req, res, next) => {
-    const parsed = inventoryStateSchema.safeParse(req.body?.state);
-    if (!parsed.success) {
-      return res.status(400).json({ message: "The current inventory data is invalid." });
-    }
-    try {
-      await storage.saveInventoryDraft((req as AuthenticatedRequest).userId, parsed.data);
-      res.status(204).end();
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  app.post("/api/inventory/sessions", requireUser, async (req, res, next) => {
-    const parsed = savedInventorySessionSchema.safeParse(req.body?.session);
+  app.post("/api/sessions", async (req, res, next) => {
+    const parsed = sessionRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ message: "The inventory session is invalid." });
     }
     try {
-      const session = await storage.saveInventorySession(
-        (req as AuthenticatedRequest).userId,
-        parsed.data,
+      const session = await storage.createSession(
+        parsed.data.name,
+        parsed.data.data,
       );
-      res.status(200).json({ session });
+      res.status(201).json(session);
     } catch (error) {
       next(error);
     }
   });
 
-  app.delete("/api/inventory/sessions/:sessionId", requireUser, async (req, res, next) => {
+  app.put("/api/sessions/:id", async (req, res, next) => {
+    const id = z.string().uuid().safeParse(req.params.id);
+    const parsed = sessionRequestSchema.safeParse(req.body);
+    if (!id.success || !parsed.success) {
+      return res.status(400).json({ message: "The inventory session is invalid." });
+    }
     try {
-      const deleted = await storage.deleteInventorySession(
-        (req as AuthenticatedRequest).userId,
-        String(req.params.sessionId),
+      const session = await storage.updateSession(
+        id.data,
+        parsed.data.name,
+        parsed.data.data,
       );
+      if (!session) return res.status(404).json({ message: "Session not found." });
+      res.json(session);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete("/api/sessions/:id", async (req, res, next) => {
+    const id = z.string().uuid().safeParse(req.params.id);
+    if (!id.success) {
+      return res.status(400).json({ message: "The session ID is invalid." });
+    }
+    try {
+      const deleted = await storage.deleteSession(id.data);
       if (!deleted) return res.status(404).json({ message: "Session not found." });
       res.status(204).end();
     } catch (error) {
@@ -100,24 +84,13 @@ export async function registerRoutes(
     }
   });
 
-  app.put("/api/inventory/backup", requireUser, async (req, res, next) => {
-    const parsed = inventoryBackupImportSchema.safeParse(req.body);
+  app.put("/api/inventory/backup", async (req, res, next) => {
+    const parsed = backupImportSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ message: "The inventory backup is invalid." });
     }
     try {
-      await storage.importInventoryBackup(
-        (req as AuthenticatedRequest).userId,
-        parsed.data.mode,
-        parsed.data.currentState,
-        parsed.data.sessions,
-        parsed.data.workspaceSessionId && parsed.data.workspaceSavedAt
-          ? {
-              sessionId: parsed.data.workspaceSessionId,
-              savedAt: parsed.data.workspaceSavedAt,
-            }
-          : undefined,
-      );
+      await storage.importSessions(parsed.data.mode, parsed.data.sessions);
       res.status(204).end();
     } catch (error) {
       next(error);
