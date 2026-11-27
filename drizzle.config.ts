@@ -8,7 +8,6 @@ export default defineConfig({
   out: "./migrations",
   schema: "./shared/schema.ts",
   dialect: "postgresql",
-  tablesFilter: ["sessions"],
   dbCredentials: {
     url: process.env.DATABASE_URL,
   },

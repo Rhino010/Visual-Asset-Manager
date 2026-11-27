@@ -29,6 +29,7 @@ export async function registerRoutes(
 ): Promise<Server> {
   app.get("/api/sessions", async (_req, res, next) => {
     try {
+      res.setHeader("Cache-Control", "no-store");
       res.json(await storage.getSessions());
     } catch (error) {
       next(error);

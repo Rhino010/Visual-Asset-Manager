@@ -56,22 +56,24 @@ If validation fails, the session is not stored. The app lists the issues and hig
 
 ## Data and privacy
 
-Sign in to save current work and named sessions to the shared PostgreSQL database. Inventory records are scoped to the signed-in account; another account cannot read or change them. Sign in with the same account on another device to access the same sessions.
+Named sessions are saved in the shared PostgreSQL database. No login or account is required: everyone with access to the app can view, add, update, import, and delete saved sessions. The list refreshes every 10 seconds so changes from other devices appear.
 
 | Key | Contents |
 | --- | --- |
-| `inventory_current_state` | Signed-out current work, saved automatically |
-| `inventory_saved_sessions` | Signed-out sessions and preserved local data |
+| `inventory_current_state` | This browser's in-progress work, saved automatically |
 
-The app keeps existing browser-local data in `localStorage` for a safe transition. On first sign-in, saved browser sessions are imported into the account, and the current browser draft is used only when the account has no cloud draft yet. Signing out returns to the browser-local copy. Signed-out use remains available but is limited to that browser.
+Working drafts are not synchronized. Loading a shared session copies it into this browser's workspace; editing or wiping the workspace does not change saved sessions. Existing sessions in the old `inventory_saved_sessions` browser key are imported once, and that key is removed only after a successful import.
+
+Export includes this browser's workspace and the shared session list. Importing with **Replace current data** replaces this browser's workspace and **all shared sessions for everyone**. Merge preserves the workspace and adds sessions to the shared list.
 
 
 ## Run locally
 
-Requirements: Node.js and npm.
+Requirements: Node.js, npm, and a PostgreSQL connection configured through `DATABASE_URL`.
 
 ```sh
 npm install
+npm run db:push
 npm run dev
 ```
 
@@ -92,9 +94,8 @@ The development server serves the app on port `5000` by default (or the port pro
 - Vite
 - Tailwind CSS and shadcn/ui components
 - Express server for development and production hosting
-- Clerk authentication for account access
-- PostgreSQL for account-scoped inventory drafts and saved sessions
-- Browser `localStorage` for signed-out use and the preserved transition copy
+- Drizzle ORM and PostgreSQL for globally shared saved sessions
+- Browser `localStorage` for per-device working drafts
 
 ## Project layout
 
