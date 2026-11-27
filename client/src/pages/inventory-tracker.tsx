@@ -639,6 +639,34 @@ export default function InventoryTracker() {
     toast({ title: "Cleared", description: "Current data wiped. Saved sessions are still available." });
   };
 
+  const handleShareLocalBackup = async () => {
+    try {
+      const savedSessions = localStorage.getItem(SAVED_SESSIONS_KEY);
+      const currentState = localStorage.getItem(CURRENT_STATE_KEY);
+      const text = JSON.stringify({
+        inventory_saved_sessions: savedSessions === null ? null : JSON.parse(savedSessions),
+        inventory_current_state: currentState === null ? null : JSON.parse(currentState),
+      }, null, 2);
+
+      if (typeof navigator.share === "function") {
+        await navigator.share({ text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        toast({
+          title: "Backup copied",
+          description: "The backup JSON was copied to your clipboard. Paste it into Notes or Mail.",
+        });
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      toast({
+        title: "Backup could not be exported",
+        description: "Sharing or copying the backup failed. No stored data was changed.",
+        variant: "destructive",
+      });
+    }
+  };
+
   const handleExportBackup = () => {
     const backup: InventoryBackup = {
       format: BACKUP_FORMAT,
@@ -775,6 +803,15 @@ export default function InventoryTracker() {
                 className={`w-full sm:w-48 ${rowHasError("session") ? "border-destructive ring-1 ring-destructive" : ""}`}
               />
               <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  data-testid="button-share-local-backup"
+                  onClick={handleShareLocalBackup}
+                  variant="outline"
+                  size="sm"
+                >
+                  <Download className="w-4 h-4" />
+                  Export backup
+                </Button>
                 <input
                   ref={importFileRef}
                   type="file"
