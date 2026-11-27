@@ -37,6 +37,9 @@ import {
 
 const CURRENT_STATE_KEY = "inventory_current_state";
 const SAVED_SESSIONS_KEY = "inventory_saved_sessions";
+// Set once this device's legacy localStorage sessions have been uploaded, so
+// sessions later deleted from the shared list are not re-uploaded on reload.
+const LEGACY_MIGRATED_KEY = "inventory_migrated_v1";
 const BACKUP_FORMAT = "inventory-tracker-backup";
 const BACKUP_VERSION = 1;
 const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
@@ -470,9 +473,11 @@ export default function InventoryTracker() {
   useEffect(() => {
     if (!sessionsQuery.isSuccess || legacyMigrationAttempted.current) return;
     legacyMigrationAttempted.current = true;
+    if (localStorage.getItem(LEGACY_MIGRATED_KEY)) return;
 
     const localSessions = loadSavedSessions();
     if (localSessions.length === 0) {
+      localStorage.setItem(LEGACY_MIGRATED_KEY, new Date().toISOString());
       return;
     }
 
@@ -484,6 +489,7 @@ export default function InventoryTracker() {
           await createSessionMutation.mutateAsync(session);
           existingIds.add(session.sessionId);
         }
+        localStorage.setItem(LEGACY_MIGRATED_KEY, new Date().toISOString());
         await queryClient.invalidateQueries({ queryKey: ["sessions"] });
         toast({
           title: "Saved sessions shared",
