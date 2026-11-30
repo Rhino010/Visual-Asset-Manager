@@ -39,9 +39,9 @@ Add and remove free-text note rows at the bottom of the page.
 
 ### Saved sessions
 
-Use the toolbar to name and store the current work as a session. Each save creates a separate entry; it does not overwrite earlier sessions. Open **Sessions** to view saved-session details, load a session into the current workspace, or delete an individual saved session.
+Enter a session name in the toolbar and select **Store** to save the current work as a session. Each save creates a separate entry; it does not overwrite earlier sessions. Open **Sessions** to see each session's name, date, row count, and pallet count, load a session into the current workspace, or delete an individual saved session.
 
-**New / Wipe** clears the current workspace and restores its blank rows. It does not delete saved sessions.
+**New / Wipe** immediately clears the current workspace, including the session name, and restores its blank rows. It does not delete saved sessions.
 
 ### Save validation
 
@@ -49,27 +49,67 @@ Before storing a session, the app checks:
 
 - A session name has been entered.
 - Every non-empty pallet row has an EDI.
-- Pallet weight and item quantity are non-negative whole numbers.
-- EDI values that appear to match a weight or quantity are flagged for review.
+- Pallet weight and item quantity in pallet rows are blank or non-negative whole numbers.
+- The EDI in a pallet row does not match that row's weight or quantity, or start with the same number. This usually means a value was typed in the wrong field.
 
-If validation fails, the session is not stored. The app lists the issues and highlights affected pallet rows.
+If any check fails, the session is not stored. The app lists the issues and highlights the affected pallet rows or session name. **Send to MT**, **Send to KCK**, **Misc**, and notes are not checked.
 
 ## Data and privacy
 
-Named sessions are saved in the shared PostgreSQL database. No login or account is required: everyone with access to the app can view, add, update, import, and delete saved sessions. The list refreshes every 10 seconds so changes from other devices appear.
+Named sessions are saved in the shared PostgreSQL database. No login or account is required: everyone with access to the app can view, add, import, and delete saved sessions. The app has no edit-in-place for saved sessions, although the API accepts updates. The list refreshes every 10 seconds while the app is in view, so changes from other devices appear.
+
+The browser stores these `localStorage` keys:
 
 | Key | Contents |
 | --- | --- |
 | `inventory_current_state` | This browser's in-progress work, saved automatically |
+| `inventory_saved_sessions` | Sessions saved before the shared database existed. Read for upload and never changed or deleted |
+| `inventory_migrated_v1` | Records that this browser's old sessions have been uploaded |
 
-Working drafts are not synchronized. Loading a shared session copies it into this browser's workspace; editing or wiping the workspace does not change saved sessions. Existing sessions in the old `inventory_saved_sessions` browser key are imported without deleting the browser copy. Migration and backup import preserve that key.
+Working drafts are not synchronized. Loading a shared session copies it into this browser's workspace; editing or wiping the workspace does not change saved sessions.
 
-Export includes this browser's workspace and the shared session list. Importing with **Replace current data** replaces this browser's workspace and **all shared sessions for everyone**. Merge preserves the workspace and adds sessions to the shared list.
+Sessions in the old `inventory_saved_sessions` key are uploaded to the shared database once per browser. If the upload fails, the app tries again later.
 
+### Backups
+
+**Export** creates a JSON file containing this browser's workspace and every shared session. Touch devices open the share sheet when the browser can share the file; otherwise the file is downloaded. Export is unavailable until the shared sessions have loaded.
+
+**Import** opens a file made by Export, up to 20 MB, and offers two options:
+
+- **Replace current data** replaces this browser's workspace and **all shared sessions for everyone**. This option is selected by default.
+- **Add to saved sessions** keeps this browser's workspace and adds the backup's sessions to the shared list, along with the backup's workspace as another session. Importing the same file again adds duplicates.
+
+To remove sessions with duplicate names from a backup, keeping the most recently saved copy of each:
+
+```sh
+node script/dedupe-sessions.mjs <input.json> <output.json>
+```
+
+The output can be loaded with **Import**. The script also reads the older phone backup format. Check its report before importing, because sessions with the same name can have different contents.
 
 ## Run locally
 
-Requirements: Node.js, npm, and a PostgreSQL connection configured through `DATABASE_URL`.
+Requirements:
+
+- Node.js 20.19 or later in the 20.x line, or 22.12 or later
+- npm
+- A PostgreSQL database
+
+Set `DATABASE_URL` in the terminal you will run the app from. The app does not read `.env` files. Use a development database, since `db:push` changes its schema.
+
+macOS or Linux:
+
+```sh
+export DATABASE_URL="postgres://user:password@localhost:5432/inventory"
+```
+
+Windows PowerShell:
+
+```powershell
+$env:DATABASE_URL = "postgres://user:password@localhost:5432/inventory"
+```
+
+Then, in the same terminal:
 
 ```sh
 npm install
@@ -83,17 +123,21 @@ The development server serves the app on port `5000` by default (or the port pro
 
 | Command | Purpose |
 | --- | --- |
-| `npm run dev` | Start the development server |
+| `npm run dev` | Start the development server (requires `DATABASE_URL`) |
 | `npm run check` | Run the TypeScript compiler checks |
 | `npm run build` | Build the production client and server |
-| `npm start` | Start the production server after building |
+| `npm start` | Start the production server after building (requires `DATABASE_URL`) |
+| `npm run db:push` | Apply the schema in `shared/schema.ts` to the database (requires `DATABASE_URL`) |
+| `node scripts/test-sessions.mjs` | Test the session API of a running app. Set `TEST_BASE_URL` to its address (optional inside Replit). Creates and deletes a temporary session |
 
 ## Tech stack
 
 - React 18 and TypeScript
 - Vite
 - Tailwind CSS and shadcn/ui components
-- Express server for development and production hosting
+- Express server for the JSON API and for development and production hosting
+- TanStack Query for loading and refreshing shared sessions
+- Zod for validating API requests and backups
 - Drizzle ORM and PostgreSQL for globally shared saved sessions
 - Browser `localStorage` for per-device working drafts
 
@@ -101,9 +145,14 @@ The development server serves the app on port `5000` by default (or the port pro
 
 - `client/src/pages/inventory-tracker.tsx` — inventory tracker interface and client-side behavior
 - `client/src/components/ui/` — reusable UI components
-- `server/` — Express server and Vite/static hosting setup
-- `shared/` — shared types and schema
+- `server/routes.ts` — session and backup API
+- `server/storage.ts`, `server/db.ts` — database access
+- `server/index.ts`, `server/vite.ts`, `server/static.ts` — Express server and Vite/static hosting setup
+- `shared/schema.ts` — database table, validation schemas, and shared types
 - `script/build.ts` — production build script
+- `script/dedupe-sessions.mjs` — removes duplicate sessions from a backup file
+- `scripts/test-sessions.mjs` — session API test
+- `scripts/post-merge.sh` — installs dependencies, applies the schema, and builds after Replit task merges
 
 ## Data compatibility
 

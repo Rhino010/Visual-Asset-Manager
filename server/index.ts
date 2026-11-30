@@ -77,7 +77,8 @@ app.use((req, res, next) => {
     {
       port,
       host: "0.0.0.0",
-      reusePort: true,
+      // Only Linux (Replit) supports this; elsewhere listen() fails with ENOTSUP.
+      reusePort: process.platform === "linux",
     },
     () => {
       log(`serving on port ${port}`);

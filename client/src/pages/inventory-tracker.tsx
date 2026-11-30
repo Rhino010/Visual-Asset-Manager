@@ -643,35 +643,7 @@ export default function InventoryTracker() {
     toast({ title: "Cleared", description: "Current data wiped. Saved sessions are still available." });
   };
 
-  const handleShareLocalBackup = async () => {
-    try {
-      const savedSessions = localStorage.getItem(SAVED_SESSIONS_KEY);
-      const currentState = localStorage.getItem(CURRENT_STATE_KEY);
-      const text = JSON.stringify({
-        inventory_saved_sessions: savedSessions === null ? null : JSON.parse(savedSessions),
-        inventory_current_state: currentState === null ? null : JSON.parse(currentState),
-      }, null, 2);
-
-      if (typeof navigator.share === "function") {
-        await navigator.share({ text });
-      } else {
-        await navigator.clipboard.writeText(text);
-        toast({
-          title: "Backup copied",
-          description: "The backup JSON was copied to your clipboard. Paste it into Notes or Mail.",
-        });
-      }
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
-      toast({
-        title: "Backup could not be exported",
-        description: "Sharing or copying the backup failed. No stored data was changed.",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     const backup: InventoryBackup = {
       format: BACKUP_FORMAT,
       version: BACKUP_VERSION,
@@ -688,10 +660,22 @@ export default function InventoryTracker() {
       });
       return;
     }
+    const fileName = `inventory-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const file = new File([blob], fileName, { type: "application/json" });
+    // Downloads are awkward in iPhone home screen apps, so touch devices get the
+    // share sheet when they can share files. Anything else falls back to a download.
+    if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+      }
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `inventory-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = fileName;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -806,15 +790,6 @@ export default function InventoryTracker() {
                 className={`w-full sm:w-48 ${rowHasError("session") ? "border-destructive ring-1 ring-destructive" : ""}`}
               />
               <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  data-testid="button-share-local-backup"
-                  onClick={handleShareLocalBackup}
-                  variant="outline"
-                  size="sm"
-                >
-                  <Download className="w-4 h-4" />
-                  Export backup
-                </Button>
                 <input
                   ref={importFileRef}
                   type="file"
@@ -826,13 +801,13 @@ export default function InventoryTracker() {
                 <Button
                   data-testid="button-export-backup"
                   aria-label="Export inventory backup"
-                  onClick={handleExportBackup}
+                  onClick={() => void handleExportBackup()}
                   variant="outline"
                   size="sm"
-                  disabled={syncStatus !== "synced"}
+                  disabled={!sessionsQuery.isSuccess}
                 >
                   <Download className="w-4 h-4" />
-                  <span className="hidden sm:inline">Export</span>
+                  <span>Export</span>
                 </Button>
                 <Button
                   data-testid="button-import-backup"
@@ -843,11 +818,11 @@ export default function InventoryTracker() {
                   disabled={isImporting || syncStatus !== "synced"}
                 >
                   <Upload className="w-4 h-4" />
-                  <span className="hidden sm:inline">Import</span>
+                  <span>Import</span>
                 </Button>
                 <Button data-testid="button-store-session" onClick={handleStore} size="sm">
                   <Save className="w-4 h-4" />
-                  <span className="hidden xs:inline">Store</span>
+                  <span>Store</span>
                 </Button>
                 <Button
                   data-testid="button-toggle-sessions"
@@ -856,7 +831,7 @@ export default function InventoryTracker() {
                   size="sm"
                 >
                   <FolderOpen className="w-4 h-4" />
-                  <span className="hidden xs:inline">Sessions</span>
+                  <span>Sessions</span>
                   {sessions.length > 0 && (
                     <Badge variant="secondary" className="ml-1">
                       {sessions.length}
@@ -866,7 +841,7 @@ export default function InventoryTracker() {
                 </Button>
                 <Button data-testid="button-wipe" onClick={handleWipe} variant="ghost" size="sm">
                   <FilePlus2 className="w-4 h-4" />
-                  <span className="hidden xs:inline">New / Wipe</span>
+                  <span>New / Wipe</span>
                 </Button>
               </div>
             </div>

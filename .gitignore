@@ -7,3 +7,4 @@ vite.config.ts.*
 
 # Local backups of inventory data (business data, keep off GitHub)
 saved_data*.json
+inventory-backup*.json

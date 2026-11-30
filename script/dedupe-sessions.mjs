@@ -5,8 +5,8 @@
 //
 // Rule: sessions with the same name (ignoring case and extra spaces) are
 // duplicates; the most recently saved one (by savedAt) is kept.
-// Input is the "Export backup" share text from the phone
-// ({ inventory_saved_sessions, inventory_current_state }); any text around the
+// Input is a file from the app's Export button, or the older phone backup
+// ({ inventory_saved_sessions, inventory_current_state }). Any text around the
 // JSON (e.g. email headers / "Sent from my iPhone") is stripped. Output is in
 // the app's Import format. The input file is never modified.
 
@@ -21,8 +21,10 @@ const end = raw.lastIndexOf("}");
 if (start === -1 || end === -1) throw new Error(`No JSON object found in ${input}`);
 const backup = JSON.parse(raw.slice(start, end + 1));
 
-const sessions = backup.inventory_saved_sessions;
-if (!Array.isArray(sessions)) throw new Error("inventory_saved_sessions is missing or not an array");
+const sessions = backup.sessions ?? backup.inventory_saved_sessions;
+const currentState = backup.currentState ?? backup.inventory_current_state;
+if (!Array.isArray(sessions)) throw new Error("No saved sessions list found in the backup");
+if (!currentState) throw new Error("No current workspace found in the backup");
 
 const normName = (s) => String(s.sessionName ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 const time = (s) => Date.parse(s.savedAt) || 0;
@@ -64,7 +66,7 @@ const appBackup = {
   format: "inventory-tracker-backup",
   version: 1,
   exportedAt: new Date().toISOString(),
-  currentState: backup.inventory_current_state,
+  currentState,
   sessions: kept,
 };
 fs.writeFileSync(output, JSON.stringify(appBackup, null, 2));
