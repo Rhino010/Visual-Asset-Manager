@@ -25,7 +25,7 @@ Use **Add Row** at the top or bottom of either section. Rows can be deleted indi
 
 ### Item lists
 
-Three additional panels track EDI and item quantity:
+Three additional panels track EDI and item quantity. These are to be used to track items requested manually versus the current request lists.
 
 - **Send to MT**
 - **Send to KCK**
